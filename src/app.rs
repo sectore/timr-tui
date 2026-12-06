@@ -7,7 +7,7 @@ use crate::{
     storage::AppStorage,
     terminal::Terminal,
     widgets::{
-        clock::{self, ClockState, ClockStateArgs},
+        clock::{self, ClockDisplay, ClockState, ClockStateArgs},
         countdown::{Countdown, CountdownState, CountdownStateArgs},
         event::{EventState, EventStateArgs, EventWidget},
         footer::{Footer, FooterState},
@@ -16,6 +16,7 @@ use crate::{
         pomodoro::{
             Mode as PomodoroMode, PauseDuration, PomodoroState, PomodoroStateArgs, PomodoroWidget,
         },
+        progressbar::Progressbar,
         timer::{Timer, TimerState},
     },
 };
@@ -43,6 +44,23 @@ use tracing::{debug, error};
 enum Mode {
     Running,
     Quit,
+}
+
+#[derive(PartialEq, Eq)]
+enum TimedContent {
+    Countdown(ClockDisplay, String, Option<String>),
+    Timer(ClockDisplay),
+    Pomodoro(ClockDisplay, PomodoroMode, u64),
+    Event(ClockDisplay),
+    LocalTime(String, time::Date),
+}
+
+#[derive(PartialEq, Eq)]
+struct TimedDisplay {
+    content: TimedContent,
+    progress_width: Option<u16>,
+    footer_time: Option<String>,
+    local_time_available: bool,
 }
 
 pub struct App {
@@ -385,8 +403,10 @@ impl App {
         };
         // Closure to handle `TuiEvent`'s
         // It returns a flag (bool) whether the app needs to be re-drawn or not
-        let handle_tui_events = |app: &mut Self, event: events::TuiEvent| -> Result<bool> {
-            if matches!(event, events::TuiEvent::Tick) {
+        let handle_tui_events = |app: &mut Self, event: events::TuiEvent, width: u16| {
+            let previous =
+                matches!(event, events::TuiEvent::Tick).then(|| app.timed_display(width));
+            if previous.is_some() {
                 app.app_time = AppTime::new();
                 app.countdown.set_app_time(app.app_time);
                 app.local_time.set_app_time(app.app_time);
@@ -406,14 +426,15 @@ impl App {
                 handle_key_event(app, key);
             }
 
-            // Trigger re-draw for specific events only.
-            let trigger_redraw = matches!(
-                event,
-                events::TuiEvent::Tick
-                    | events::TuiEvent::Crossterm(CrosstermEvent::Key(_))
-                    | events::TuiEvent::Crossterm(CrosstermEvent::Resize(_, _))
-            );
-            Ok(trigger_redraw)
+            match event {
+                events::TuiEvent::Tick => {
+                    previous.is_some_and(|view| view != app.timed_display(width))
+                }
+                events::TuiEvent::Crossterm(
+                    CrosstermEvent::Key(_) | CrosstermEvent::Resize(_, _),
+                ) => true,
+                _ => false,
+            }
         };
 
         // Closure to handle `AppEvent`'s
@@ -451,19 +472,29 @@ impl App {
                     }
                 }
                 events::AppEvent::SetCursor(position) => {
+                    let position = position
+                        .filter(|_| app.content == Content::Event && app.event.is_edit_mode());
+                    trigger_redraw = app.cursor_position != position;
                     app.cursor_position = position;
-                    // Trigger re-draw by setting cursor smoothly
-                    trigger_redraw = true;
                 }
             }
             Ok(trigger_redraw)
         };
 
+        self.draw(terminal)?;
         while self.is_running() {
             if let Some(event) = events.next().await {
                 match event {
                     events::Event::Terminal(e) => {
-                        if let Ok(true) = handle_tui_events(&mut self, e) {
+                        let tick = matches!(e, events::TuiEvent::Tick);
+                        let area = terminal.get_frame().area();
+                        // Some terminals resize without delivering an input event.
+                        if handle_tui_events(&mut self, e, area.width)
+                            || (tick
+                                && terminal.size().is_ok_and(|size| {
+                                    size.width != area.width || size.height != area.height
+                                }))
+                        {
                             self.draw(terminal)?;
                         }
                     }
@@ -541,12 +572,52 @@ impl App {
         }
     }
 
+    fn timed_display(&self, width: u16) -> TimedDisplay {
+        let blink = self.blink == Toggle::On;
+        let content = match self.content {
+            Content::Countdown => TimedContent::Countdown(
+                self.countdown.get_clock().display(blink),
+                self.countdown.label(),
+                self.countdown.finish_time_label(),
+            ),
+            Content::Timer => TimedContent::Timer(self.timer.get_clock().display(blink)),
+            Content::Pomodoro => TimedContent::Pomodoro(
+                self.pomodoro.get_clock().display(blink),
+                self.pomodoro.get_mode().clone(),
+                self.pomodoro.get_round(),
+            ),
+            Content::Event => TimedContent::Event(self.event.display(blink)),
+            Content::LocalTime => TimedContent::LocalTime(
+                self.app_time.format(&self.app_time_format),
+                OffsetDateTime::from(self.app_time).date(),
+            ),
+        };
+        let progress_width = self.get_percentage_done().map(|percentage| {
+            Progressbar::new(percentage).areas(Rect::new(0, 0, width, 1))[0].width
+        });
+        let footer_time = self
+            .footer
+            .app_time_format()
+            .filter(|_| self.content != Content::LocalTime)
+            .map(|format| self.app_time.format(&format));
+        TimedDisplay {
+            content,
+            progress_width,
+            footer_time,
+            local_time_available: self.footer.get_show_menu()
+                && matches!(self.app_time, AppTime::Local(_)),
+        }
+    }
+
     fn draw(&mut self, terminal: &mut Terminal) -> Result<()> {
         terminal.draw(|frame| {
             frame.render_stateful_widget(AppWidget, frame.area(), self);
 
             // Set cursor position if requested
-            if let Some(position) = self.cursor_position {
+            if self.content == Content::Event
+                && self.event.is_edit_mode()
+                && let Some(position) = self.cursor_position
+            {
                 frame.set_cursor_position(position);
             }
         })?;

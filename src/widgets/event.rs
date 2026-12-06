@@ -149,8 +149,19 @@ impl EventState {
         get_percentage(self.start_time, self.event_time, self.app_time)
     }
 
-    pub fn get_duration(&mut self) -> CalendarDuration {
+    pub fn get_duration(&self) -> CalendarDuration {
         CalendarDuration::from_start_end_times(self.event_time, self.app_time)
+    }
+
+    pub(crate) fn display(&self, blink: bool) -> clock::ClockDisplay {
+        let duration = self.get_duration();
+        clock::ClockDisplay::new(
+            &duration,
+            clock::format_by_duration(&duration),
+            self.with_decis,
+            blink && clock::should_blink(self.done_count),
+            duration.is_since(),
+        )
     }
 
     fn check_done(&mut self) {

@@ -203,7 +203,48 @@ pub struct ClockStateArgs {
     pub app_tx: Option<AppEventTx>,
 }
 
+#[derive(PartialEq, Eq)]
+pub(crate) struct ClockDisplay {
+    format: Format,
+    years: u64,
+    days: u64,
+    seconds: u64,
+    decisecond: Option<u64>,
+    blank: bool,
+    done: bool,
+}
+
+impl ClockDisplay {
+    pub(crate) fn new(
+        duration: &impl ClockDuration,
+        format: Format,
+        with_decis: bool,
+        blank: bool,
+        done: bool,
+    ) -> Self {
+        Self {
+            format,
+            years: duration.years(),
+            days: duration.days_mod(),
+            seconds: duration.seconds(),
+            decisecond: with_decis.then(|| duration.decis()),
+            blank,
+            done,
+        }
+    }
+}
+
 impl<T> ClockState<T> {
+    pub(crate) fn display(&self, blink: bool) -> ClockDisplay {
+        ClockDisplay::new(
+            &self.current_value,
+            self.format,
+            self.with_decis,
+            blink && should_blink(self.done_count),
+            self.is_done(),
+        )
+    }
+
     pub fn with_name(mut self, name: ClockName) -> Self {
         self.name = Some(name);
         self

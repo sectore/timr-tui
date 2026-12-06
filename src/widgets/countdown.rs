@@ -139,6 +139,36 @@ impl CountdownState {
     pub fn is_time_edit_mode(&self) -> bool {
         self.edit_time.is_some()
     }
+
+    pub(crate) fn label(&self) -> String {
+        if let Some(edit_time) = &self.edit_time {
+            let days = human_days_diff(edit_time.get_time(), &self.app_time.into());
+            return format!("Countdown {} {days}", edit_time.get_selected());
+        }
+        let mode = self.clock.get_mode();
+        if !self.clock.is_done() {
+            return format!("Countdown {mode}");
+        }
+        let now = OffsetDateTime::from(self.app_time);
+        let elapsed: DurationEx = self
+            .target_time
+            .and_then(|target| Duration::try_from(now - target).ok())
+            .unwrap_or_default()
+            .into();
+        if self.clock.with_decis {
+            format!("Countdown {mode} +{}", elapsed.to_string_with_decis())
+        } else {
+            format!("Countdown {mode} +{elapsed}")
+        }
+    }
+
+    pub(crate) fn finish_time_label(&self) -> Option<String> {
+        if self.is_time_edit_mode() {
+            return None;
+        }
+        let (format, time) = self.target_time_format.zip(self.target_time)?;
+        Some(format!("Finish {}", AppTime::Local(time).format(&format)))
+    }
 }
 
 impl TuiEventHandler for CountdownState {
@@ -369,16 +399,9 @@ fn human_days_diff(a: &OffsetDateTime, b: &OffsetDateTime) -> String {
 impl StatefulWidget for Countdown {
     type State = CountdownState;
     fn render(self, area: Rect, buf: &mut Buffer, state: &mut Self::State) {
+        let label = Line::raw(state.label().to_uppercase());
         // render `edit_time` OR `clock`
         if let Some(edit_time) = &mut state.edit_time {
-            let label = Line::raw(
-                format!(
-                    "Countdown {} {}",
-                    edit_time.get_selected().clone(),
-                    human_days_diff(edit_time.get_time(), &state.app_time.into())
-                )
-                .to_uppercase(),
-            );
             let widget = EditTimeWidget::new(self.style);
             let area = area.centered(
                 Constraint::Length(max(widget.get_width(), label.width() as u16)),
@@ -393,42 +416,12 @@ impl StatefulWidget for Countdown {
             widget.render(v1, buf, edit_time);
             label.centered().render(v2, buf);
         } else {
-            // elapsed time since `DONE`
-            let elapsed: DurationEx = state
-                .target_time
-                .map(|tt| {
-                    let now: OffsetDateTime = state.app_time.into();
-                    Duration::try_from(now.sub(tt)).unwrap_or(Duration::ZERO)
-                })
-                .unwrap_or(Duration::ZERO)
-                .into();
-            let label = Line::raw(
-                if state.clock.is_done() {
-                    if state.clock.with_decis {
-                        format!(
-                            "Countdown {} +{}",
-                            state.clock.get_mode(),
-                            elapsed.to_string_with_decis()
-                        )
-                    } else {
-                        format!("Countdown {} +{}", state.clock.get_mode(), elapsed)
-                    }
-                } else {
-                    format!("Countdown {}", state.clock.get_mode())
-                }
-                .to_uppercase(),
-            );
             let widget = ClockWidget::new(self.style, self.blink);
             let label_target_time = Line::raw(
-                if let Some((tf, tt)) = state.target_time_format.zip(state.target_time)
-                    // hide target time if we edit by time - no duplication of information then
-                    && !state.is_time_edit_mode()
-                {
-                    format!("Finish {}", AppTime::Local(tt).format(&tf))
-                } else {
-                    " ".to_owned()
-                }
-                .to_uppercase(),
+                state
+                    .finish_time_label()
+                    .unwrap_or_else(|| " ".into())
+                    .to_uppercase(),
             );
 
             let area = area.centered(
